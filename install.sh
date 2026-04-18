@@ -17,9 +17,6 @@ apt install -y curl git jq apache2-utils nginx certbot python3-certbot-nginx unz
 curl -fsSL https://get.docker.com | sh
 
 # === 4. Клонирование репозитория Supabase self-hosted ===
-cd ~
-cd supabase-selfhost/docker
-
 REPO_DIR="$HOME/supabase-selfhost"
 REPO_URL="https://github.com/supabase/supabase.git"
 if [ -d "$REPO_DIR/.git" ]; then
@@ -34,23 +31,43 @@ else
 fi
 cd "$REPO_DIR/docker" || { echo "❌ Нет каталога $REPO_DIR/docker"; exit 1; }
 
-
 # === 5. Генерация .env ===
-cp .env.example .env
-POSTGRES_PASS=$(openssl rand -hex 16)
-JWT_SECRET=$(openssl rand -hex 20)
-ANON_KEY=$(openssl rand -hex 20)
-SERVICE_KEY=$(openssl rand -hex 20)
-cat <<EOF >> .env
-POSTGRES_PASSWORD=$POSTGRES_PASS
-JWT_SECRET=$JWT_SECRET
-ANON_KEY=$ANON_KEY
-SERVICE_ROLE_KEY=$SERVICE_KEY
-SITE_URL=https://$IP_DOMAIN
-SUPABASE_PUBLIC_URL=https://$IP_DOMAIN
-DASHBOARD_USERNAME=$DASH_USER
-DASHBOARD_PASSWORD=$DASH_PASS
-EOF
+if [ ! -f .env ]; then
+  cp .env.example .env
+fi
+upsert_env_key() {
+  local key="$1"
+  local value="$2"
+  local tmp
+  tmp=$(mktemp)
+  grep -vE "^[[:space:]]*${key}=" .env >"$tmp" || true
+  cat "$tmp" > .env
+  rm -f "$tmp"
+  echo "${key}=${value}" >> .env
+}
+# Секреты: заполнить только если ключа нет или значение пустое
+set_secret_if_needed() {
+  local key="$1"
+  local nbytes="$2"
+  if ! grep -qE "^[[:space:]]*${key}=" .env 2>/dev/null || \
+     grep -qE "^[[:space:]]*${key}=[[:space:]]*$" .env 2>/dev/null; then
+    upsert_env_key "$key" "$(openssl rand -hex "$nbytes")"
+  fi
+}
+set_secret_if_needed POSTGRES_PASSWORD 16
+set_secret_if_needed JWT_SECRET 20
+set_secret_if_needed ANON_KEY 20
+set_secret_if_needed SERVICE_ROLE_KEY 20
+# Всегда подставляем актуальные домен и доступ в дашборд из этого запуска
+upsert_env_key SITE_URL "https://$IP_DOMAIN"
+upsert_env_key SUPABASE_PUBLIC_URL "https://$IP_DOMAIN"
+upsert_env_key DASHBOARD_USERNAME "$DASH_USER"
+upsert_env_key DASHBOARD_PASSWORD "$DASH_PASS"
+# Для финального вывода (без дублирования переменных в скрипте)
+POSTGRES_PASS=$(grep -E '^[[:space:]]*POSTGRES_PASSWORD=' .env | head -1 | cut -d= -f2-)
+JWT_SECRET=$(grep -E '^[[:space:]]*JWT_SECRET=' .env | head -1 | cut -d= -f2-)
+ANON_KEY=$(grep -E '^[[:space:]]*ANON_KEY=' .env | head -1 | cut -d= -f2-)
+SERVICE_KEY=$(grep -E '^[[:space:]]*SERVICE_ROLE_KEY=' .env | head -1 | cut -d= -f2-)
 
 # === 6. Запуск Docker Compose ===
 docker compose up -d
